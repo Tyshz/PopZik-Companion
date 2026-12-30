@@ -6,8 +6,7 @@
 # Il n'envoie jamais de touche ni de clic au jeu et ne lit pas sa mémoire.
 
 $ErrorActionPreference = 'Stop'
-$Periode  = 4      # même valeur que PERIODE dans PopZik.lua
-$NbImages = 2700    # même valeur que NB_IMAGES dans PopZik.lua
+$NbImages = 10800   # une image par seconde, même valeur que NB_IMAGES dans PopZik.lua
 $Config   = Join-Path $PSScriptRoot 'wow-folder.txt'
 
 # Textes : français si Windows est en français, anglais sinon
@@ -78,6 +77,10 @@ public class PopZikTouches : Form {
         if (m.Msg == 0x0312) Appuis.Enqueue(m.WParam.ToInt32());
         base.WndProc(ref m);
     }
+}
+public static class PopZikFichier {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool CreateHardLink(string nouveau, string existant, IntPtr rien);
+    public static bool Lier(string nouveau, string existant) { return CreateHardLink(nouveau, existant, IntPtr.Zero); }
 }
 public static class PopZikEcran {
     [StructLayout(LayoutKind.Sequential)] struct PT { public int X; public int Y; }
@@ -166,6 +169,28 @@ public static class PopZikEcran {
     $Vide[2] = 2; $Vide[12] = 4; $Vide[14] = 4; $Vide[16] = 32; $Vide[17] = 8
 
     function CheminImage([long]$n) { Join-Path $Dossier "$($n % $NbImages).tga" }
+
+    # L'image est écrite une seule fois, puis chaque seconde y est reliée (lien NTFS) :
+    # le disque n'écrit presque rien. On supprime toujours avant d'écrire, sinon
+    # toutes les images reliées changeraient en même temps.
+    function EcrireSource($octets) {
+        $script:octetsImage = $octets
+        [System.IO.File]::Delete($Source)
+        [System.IO.File]::WriteAllBytes($Source, $octets)
+        $script:version++
+    }
+    function PoserImage([long]$n) {
+        $chemin = CheminImage $n
+        [System.IO.File]::Delete($chemin)
+        if (-not [PopZikFichier]::Lier($chemin, $Source)) { [System.IO.File]::WriteAllBytes($chemin, $script:octetsImage) }
+        $script:liens[$n] = $script:version
+    }
+    function ViderImage([long]$n) {
+        $chemin = CheminImage $n
+        [System.IO.File]::Delete($chemin)
+        [System.IO.File]::WriteAllBytes($chemin, $Vide)
+        $script:liens.Remove($n)
+    }
 
     function LirePochette($props) {
         try {
@@ -411,6 +436,8 @@ public static class PopZikEcran {
 
     # Dossier à part : une mise à jour de l'addon ne l'efface pas
     $Dossier = Join-Path $addons 'PopZik_Images'
+    $Source = Join-Path $Dossier 'source.tga'
+    $script:liens = @{}; $script:version = 0; $script:redessins = @()
 
     Etape 'creation des images'
     # --- Préparation du dossier ---------------------------------------------
@@ -538,20 +565,35 @@ public static class PopZikEcran {
                 }
             }
 
-            # On prépare toujours la PROCHAINE image, jamais celle que WoW lit.
+            # On redessine quand quelque chose change, puis trois fois peu après :
+            # la nouvelle pochette arrive souvent un peu en retard sur le titre.
             $secondes = ([DateTime]::UtcNow - $epoque).TotalSeconds
-            $prochaine = [long][Math]::Floor(($secondes + 1.5) / $Periode) + 1
-            $cle = "$prochaine|$titre|$artiste|$lecture"
+            $dateFichier = [System.IO.File]::GetLastWriteTimeUtc($FichierListes).Ticks
+            $cle = "$titre|$artiste|$lecture|$dateFichier"
+            $redessiner = $false
             if ($cle -ne $script:derniereCle) {
+                $redessiner = $true
+                $script:redessins = @(($secondes + 0.6), ($secondes + 1.5), ($secondes + 3))
+            } elseif ($script:redessins.Count -gt 0 -and $secondes -ge $script:redessins[0]) {
+                $redessiner = $true
+                $script:redessins = @($script:redessins | Select-Object -Skip 1)
+            }
+            if ($redessiner) {
                 $pochette = $null
                 if ($props) { $pochette = LirePochette $props }
                 $octets = Dessiner $titre $artiste $pochette $lecture
                 if ($pochette) { $pochette.Dispose() }
-                [System.IO.File]::WriteAllBytes((CheminImage $prochaine), $octets)
-                # Les anciennes images redeviennent vides
-                [System.IO.File]::WriteAllBytes((CheminImage ($prochaine - 4)), $Vide)
+                EcrireSource $octets
                 $script:derniereCle = $cle
             }
+
+            # On prépare toujours les secondes À VENIR, jamais celle que WoW lit.
+            $secondes = ([DateTime]::UtcNow - $epoque).TotalSeconds
+            $premiere = [long][Math]::Floor($secondes + 0.3) + 1
+            for ([long]$n = $premiere; $n -lt $premiere + 5; $n++) {
+                if ($script:liens[$n] -ne $script:version) { PoserImage $n }
+            }
+            foreach ($n in @($script:liens.Keys)) { if ($n -lt $premiere - 6) { ViderImage $n } }
         } catch { Noter $_ }
         $minuteur.Start()
     })
