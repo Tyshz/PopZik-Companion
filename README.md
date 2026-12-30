@@ -8,8 +8,10 @@ from Windows and draws it into image files that the addon displays.
 1. Install the PopZik addon.
 2. Close WoW.
 3. Extract this whole zip, then double-click `Install.cmd`.
-4. Wait for the green triangle near the clock, then start WoW.
-5. Optional: right-click the triangle and tick **Start with Windows**.
+4. Answer **Y** to start PopZik with Windows: you will never have to open it again.
+5. Wait for the green triangle near the clock, then start WoW.
+
+To change your mind, right-click the triangle and use **Start with Windows**.
 
 ## Playlists
 Copy the share link of a Spotify or Deezer playlist, right-click the green triangle and
