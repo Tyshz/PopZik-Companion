@@ -104,7 +104,7 @@ public static class PopZikEcran {
         Color c = image.GetPixel(i * Carre + Carre / 2, Carre / 2);
         return Bit(c.R) * 4 + Bit(c.G) * 2 + Bit(c.B);
     }
-    // 1 = précédent, 2 = pause, 3 = suivant, 4 = aléatoire, 5 = ouvrir la musique, 0 = pas de nouveau clic
+    // 1 = précédent, 2 = pause, 3 = suivant, 4 = aléatoire, 5 = ouvrir la musique, 100 à 120 = volume, 0 = pas de nouveau clic
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     public static IntPtr Devant() { return GetForegroundWindow(); }
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int mode);
@@ -117,6 +117,13 @@ public static class PopZikEcran {
         if (h == IntPtr.Zero || h == jeu) return;
         if (MonitorFromWindow(h, 2) == MonitorFromWindow(jeu, 2)) ShowWindow(h, 6);
         else SetForegroundWindow(jeu);
+    }
+    // Met une fenêtre devant. Windows le refuse souvent à un programme caché :
+    // la réduire puis la rouvrir contourne ce refus.
+    public static void MettreDevant(IntPtr h) {
+        ShowWindow(h, 6);
+        ShowWindow(h, 9);
+        SetForegroundWindow(h);
     }
     public static int LireClic() {
         IntPtr h = GetForegroundWindow();
@@ -132,6 +139,11 @@ public static class PopZikEcran {
             int c = Couleur(2);
             commande = c == 4 ? 1 : (c == 2 ? 2 : (c == 1 ? 3 : (c == 7 ? 4 : (c == 6 ? 5 : 0))));
         }
+        // Volume : cyan puis magenta, et le niveau de 0 à 20 dans les deux suivants
+        if (Couleur(0) == 3 && Couleur(1) == 5 && Couleur(4) == 6) {
+            int a = Couleur(2), b = Couleur(3);
+            if (a <= 7 && b <= 7 && a * 4 + b / 2 <= 20) commande = 100 + a * 4 + b / 2;
+        }
         if (commande == 0) { dernier = -1; return 0; }
         int etat = commande * 10 + Couleur(3);
         if (etat == dernier) return 0;
@@ -140,6 +152,83 @@ public static class PopZikEcran {
     }
 }
 '@
+    # À part : si Windows refuse, seul le réglage du volume ne marchera pas
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+// Volume d'un programme dans Windows (le même réglage que le mélangeur de volume)
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class PZEnumerateur { }
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZEnumerateur { [PreserveSig] int EnumAudioEndpoints(int sens, int etat, out IPZPeripheriques liste); }
+[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZPeripheriques {
+    [PreserveSig] int GetCount(out uint n);
+    [PreserveSig] int Item(uint i, out IPZPeripherique p);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZPeripherique { [PreserveSig] int Activate(ref Guid id, int contexte, IntPtr rien, [MarshalAs(UnmanagedType.IUnknown)] out object resultat); }
+[ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZSessions {
+    [PreserveSig] int GetAudioSessionControl(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int GetSimpleAudioVolume(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int GetSessionEnumerator(out IPZListe liste);
+}
+[ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZListe {
+    [PreserveSig] int GetCount(out int n);
+    [PreserveSig] int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object session);
+}
+[ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZControle {
+    // Neuf fonctions inutiles ici, puis les deux identifiants : seul l'ordre compte
+    [PreserveSig] int F1(); [PreserveSig] int F2(); [PreserveSig] int F3();
+    [PreserveSig] int F4(); [PreserveSig] int F5(); [PreserveSig] int F6();
+    [PreserveSig] int F7(); [PreserveSig] int F8(); [PreserveSig] int F9();
+    [PreserveSig] int F10(); [PreserveSig] int F11();
+    [PreserveSig] int GetProcessId(out uint id);
+}
+[ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPZVolume {
+    [PreserveSig] int SetMasterVolume(float niveau, ref Guid origine);
+    [PreserveSig] int GetMasterVolume(out float niveau);
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool muet, ref Guid origine);
+}
+public static class PopZikVolume {
+    // Renvoie le nombre de sons trouvés pour ce programme (0 : il ne joue rien)
+    public static int Regler(string programme, int pourcent) {
+        List<uint> numeros = new List<uint>();
+        foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName(programme)) { numeros.Add((uint)p.Id); p.Dispose(); }
+        if (numeros.Count == 0) return 0;
+        int trouves = 0; Guid origine = Guid.Empty;
+        IPZPeripheriques sorties; uint nb;
+        if (((IPZEnumerateur)(new PZEnumerateur())).EnumAudioEndpoints(0, 1, out sorties) != 0) return 0;
+        sorties.GetCount(out nb);
+        for (uint i = 0; i < nb; i++) {
+            IPZPeripherique sortie; object o; IPZListe liste; int n;
+            if (sorties.Item(i, out sortie) != 0) continue;
+            Guid id = typeof(IPZSessions).GUID;
+            if (sortie.Activate(ref id, 23, IntPtr.Zero, out o) != 0) continue;
+            if (((IPZSessions)o).GetSessionEnumerator(out liste) != 0) continue;
+            liste.GetCount(out n);
+            for (int j = 0; j < n; j++) {
+                object session; uint numero;
+                if (liste.GetSession(j, out session) != 0) continue;
+                IPZControle controle = session as IPZControle; IPZVolume volume = session as IPZVolume;
+                if (controle == null || volume == null) continue;
+                controle.GetProcessId(out numero);
+                if (!numeros.Contains(numero)) continue;
+                if (pourcent > 0) volume.SetMasterVolume(pourcent / 100f, ref origine);
+                volume.SetMute(pourcent <= 0, ref origine);
+                trouves++;
+            }
+        }
+        return trouves;
+    }
+}
+'@
+    } catch { Noter "volume : $_" }
     [PopZikEcran]::VraisPixels()
 
     # --- Images -------------------------------------------------------------
@@ -208,47 +297,67 @@ public static class PopZikEcran {
     $Coupe.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
     $Gris = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(170, 170, 180))
 
-    # --- Spotify ou Deezer --------------------------------------------------
+    # --- Spotify, Deezer ou navigateur --------------------------------------
     # Celui qui joue, sinon le dernier utilisé, sinon celui qui est installé.
     $FichierService = Join-Path $PSScriptRoot 'service.txt'
+    $Navigateurs = 'chrome', 'msedge', 'firefox', 'brave', 'opera', 'vivaldi'
     function EstInstalle($service) { Test-Path "Registry::HKEY_CLASSES_ROOT\$service" }
+    # Nom du programme à partir du nom donné par Windows
+    function LireProgramme($application) {
+        if ("$application" -match '308046B0AF4A39CB') { return 'firefox' }
+        foreach ($nom in @('spotify', 'deezer') + $Navigateurs) { if ("$application" -match $nom) { return $nom } }
+        return "$application" -replace '\.exe$', ''
+    }
     $script:service = ''
     if (Test-Path -LiteralPath $FichierService) { $script:service = [System.IO.File]::ReadAllText($FichierService).Trim() }
-    if ($script:service -ne 'spotify' -and $script:service -ne 'deezer') {
+    if ((@('spotify', 'deezer') + $Navigateurs) -notcontains $script:service) {
         $script:service = 'spotify'
         if (-not (EstInstalle 'spotify') -and (EstInstalle 'deezer')) { $script:service = 'deezer' }
     }
-    function RetenirService($application) {
-        $trouve = ''
-        if ("$application" -match 'spotify') { $trouve = 'spotify' }
-        elseif ("$application" -match 'deezer') { $trouve = 'deezer' }
-        else { return }
-        if ($trouve -eq $script:service) { return }
-        $script:service = $trouve
-        [System.IO.File]::WriteAllText($FichierService, $trouve)
+    function RetenirService($programme) {
+        if ((@('spotify', 'deezer') + $Navigateurs) -notcontains $programme) { return }
+        if ($programme -eq $script:service) { return }
+        $script:service = $programme
+        [System.IO.File]::WriteAllText($FichierService, $programme)
+    }
+
+    # Volume de l'appli qui joue, sinon de la dernière utilisée. Le jeu n'est pas touché.
+    $script:programme = ''; $script:reponseVolume = '-'
+    function ReglerVolume([int]$niveau) {
+        $cible = $script:service
+        if ($script:programme) { $cible = $script:programme }
+        $script:reponseVolume = "$cible $($niveau * 5) %, trouve : $([PopZikVolume]::Regler($cible, $niveau * 5))"
     }
 
     function OuvrirMusique {
+        $script:fenetreJeu = [PopZikEcran]::Devant()
+        # On attend que la musique change (90 secondes au plus) pour revenir au jeu
+        $script:avant = "$($script:etatMusique)"
+        $script:finAttente = [DateTime]::UtcNow.AddSeconds(90)
+        if ($Navigateurs -contains $script:service) {
+            $fenetre = Get-Process -Name $script:service -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+            if ($fenetre) { [PopZikEcran]::MettreDevant($fenetre.MainWindowHandle) }
+            else { Start-Process 'https://www.youtube.com' }
+            return
+        }
         $adresse = 'https://open.spotify.com'
         if ($script:service -eq 'deezer') { $adresse = 'https://www.deezer.com' }
         if (EstInstalle $script:service) {
             $adresse = 'spotify:'
             if ($script:service -eq 'deezer') { $adresse = 'deezer://' }
         }
-        $script:fenetreJeu = [PopZikEcran]::Devant()
         Start-Process $adresse
-        # On attend que la musique change (90 secondes au plus) pour revenir au jeu
-        $script:avant = "$($script:etatMusique)"
-        $script:finAttente = [DateTime]::UtcNow.AddSeconds(90)
     }
 
-    # Note de musique, 24 x 24 : verte pour Spotify, violette pour Deezer
+    # Note de musique, 24 x 24 : verte pour Spotify, violette pour Deezer, rouge pour un navigateur
     function DessinerNote($g) {
         $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
         $g.FillRectangle([System.Drawing.Brushes]::Transparent, 192, 64, 24, 24)
         $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceOver
         $couleur = [System.Drawing.Color]::FromArgb(255, 60, 235, 110)
         if ($script:service -eq 'deezer') { $couleur = [System.Drawing.Color]::FromArgb(255, 200, 120, 255) }
+        if ($Navigateurs -contains $script:service) { $couleur = [System.Drawing.Color]::FromArgb(255, 255, 85, 85) }
         $pinceau = New-Object System.Drawing.SolidBrush($couleur)
         $g.FillEllipse($pinceau, 194, 79, 8, 6)
         $g.FillEllipse($pinceau, 205, 77, 8, 6)
@@ -368,6 +477,8 @@ public static class PopZikEcran {
             $n = 1
             if ("$($s.SourceAppUserModelId)" -match 'spotify|deezer') { $n += 1 }
             if ("$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing') { $n += 2 }
+            # En pause, on reste sur le dernier utilisé : « lecture » relance le bon
+            elseif ((LireProgramme $s.SourceAppUserModelId) -eq $script:service) { $n += 1.5 }
             if ($n -gt $note) { $choix = $s; $note = $n }
         }
         $choix
@@ -519,13 +630,14 @@ public static class PopZikEcran {
             if ($null -ne $session) {
                 $props = Attendre ($session.TryGetMediaPropertiesAsync()) $TProps
                 if ($props.Title) { $titre = $props.Title; $artiste = "$($props.Artist)" }
-                RetenirService $session.SourceAppUserModelId
+                $script:programme = LireProgramme $session.SourceAppUserModelId
+                RetenirService $script:programme
                 $infos = $session.GetPlaybackInfo()
                 $lecture = "$($infos.PlaybackStatus)" -eq 'Playing'
                 if ($infos.IsShuffleActive -eq $true) { $ordre = 'aleatoire' }
                 elseif ($infos.Controls.IsShuffleEnabled) { $ordre = 'suite' }
                 # Pour comprendre un problème : ce que le lecteur permet
-                $ceLecteur = "$($session.SourceAppUserModelId) ; aleatoire possible : $($infos.Controls.IsShuffleEnabled) ; actif : $($infos.IsShuffleActive) ; reponse au clic : $($script:reponseOrdre)"
+                $ceLecteur = "$($session.SourceAppUserModelId) ; aleatoire possible : $($infos.Controls.IsShuffleEnabled) ; actif : $($infos.IsShuffleActive) ; reponse au clic : $($script:reponseOrdre) ; volume : $($script:reponseVolume)"
                 if ($ceLecteur -ne $script:infoLecteur) {
                     $script:infoLecteur = $ceLecteur
                     [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'lecteur.txt'), $ceLecteur)
@@ -539,7 +651,7 @@ public static class PopZikEcran {
                 elseif ($lecture -and $script:etatMusique -ne $script:avant) {
                     $script:finAttente = $null
                     $devant = Get-Process -Id ([PopZikEcran]::ProcessusDevant()) -ErrorAction SilentlyContinue
-                    if ($devant -and $devant.ProcessName -match '^(spotify|deezer)') { [PopZikEcran]::RevenirAuJeu($script:fenetreJeu) }
+                    if ($devant -and ($devant.ProcessName -match '^(spotify|deezer)' -or $Navigateurs -contains $devant.ProcessName)) { [PopZikEcran]::RevenirAuJeu($script:fenetreJeu) }
                 }
             }
 
@@ -582,7 +694,8 @@ public static class PopZikEcran {
     $oeil.add_Tick({
         try {
             $clic = [PopZikEcran]::LireClic()
-            if ($clic -eq 5) { OuvrirMusique }
+            if ($clic -ge 100) { ReglerVolume ($clic - 100) }
+            elseif ($clic -eq 5) { OuvrirMusique }
             elseif ($clic -gt 0) {
                 Write-Host "  - bouton : $(@('', 'précédent', 'pause', 'suivant', 'aléatoire')[$clic])"
                 $touches.Appuis.Enqueue($clic)
