@@ -25,7 +25,7 @@ function Etape($texte) {
 }
 Etape 'chargement'
 
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBasic
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $premier = $false
 $mutex = New-Object System.Threading.Mutex($true, 'PopZikCompagnon', [ref]$premier)
@@ -104,7 +104,7 @@ public static class PopZikEcran {
         Color c = image.GetPixel(i * Carre + Carre / 2, Carre / 2);
         return Bit(c.R) * 4 + Bit(c.G) * 2 + Bit(c.B);
     }
-    // 1 = précédent, 2 = pause, 3 = suivant, 101 à 106 = playlist, 0 = pas de nouveau clic
+    // 1 = précédent, 2 = pause, 3 = suivant, 4 = aléatoire, 5 = ouvrir la musique, 0 = pas de nouveau clic
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     public static IntPtr Devant() { return GetForegroundWindow(); }
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int mode);
@@ -130,12 +130,7 @@ public static class PopZikEcran {
         int commande = 0;
         if (Couleur(0) == 5 && Couleur(1) == 3 && Couleur(4) == 6) {
             int c = Couleur(2);
-            commande = c == 4 ? 1 : (c == 2 ? 2 : (c == 1 ? 3 : 0));
-        }
-        // Playlist : cyan puis magenta, et le numéro (1 à 6) dans la couleur
-        if (Couleur(0) == 3 && Couleur(1) == 5 && Couleur(4) == 6) {
-            int c = Couleur(2);
-            if (c >= 1 && c <= 6) commande = 100 + c;
+            commande = c == 4 ? 1 : (c == 2 ? 2 : (c == 1 ? 3 : (c == 7 ? 4 : (c == 6 ? 5 : 0))));
         }
         if (commande == 0) { dernier = -1; return 0; }
         int etat = commande * 10 + Couleur(3);
@@ -213,104 +208,59 @@ public static class PopZikEcran {
     $Coupe.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
     $Gris = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(170, 170, 180))
 
-    # --- Playlists ----------------------------------------------------------
-    # Une par ligne dans playlists.txt :  Nom | lien de partage
-    $FichierListes = Join-Path $PSScriptRoot 'playlists.txt'
-    $script:Listes = @(); $script:dateListes = $null
-
-    # Transforme un lien de partage en adresse que l'application sait ouvrir.
-    # Tout ce qui n'est pas un lien Spotify ou Deezer est refusé.
-    function LireLien($lien) {
-        if ($lien -match '^https://open\.spotify\.com/(?:intl-[a-z-]+/)?(playlist|album|artist)/([A-Za-z0-9]{10,40})(?:[?#]|$)') {
-            return @{ Service = 'spotify'; Appli = "spotify:$($Matches[1]):$($Matches[2]):play"; Web = "https://open.spotify.com/$($Matches[1])/$($Matches[2])" }
-        }
-        if ($lien -match '^https://(?:www\.)?deezer\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(playlist|album|artist)/([0-9]{1,20})(?:[?#]|$)') {
-            $fin = "www.deezer.com/$($Matches[1])/$($Matches[2])"
-            return @{ Service = 'deezer'; Appli = "deezer://$fin`?autoplay=true"; Web = "https://$fin" }
-        }
-        return $null
+    # --- Spotify ou Deezer --------------------------------------------------
+    # Celui qui joue, sinon le dernier utilisé, sinon celui qui est installé.
+    $FichierService = Join-Path $PSScriptRoot 'service.txt'
+    function EstInstalle($service) { Test-Path "Registry::HKEY_CLASSES_ROOT\$service" }
+    $script:service = ''
+    if (Test-Path -LiteralPath $FichierService) { $script:service = [System.IO.File]::ReadAllText($FichierService).Trim() }
+    if ($script:service -ne 'spotify' -and $script:service -ne 'deezer') {
+        $script:service = 'spotify'
+        if (-not (EstInstalle 'spotify') -and (EstInstalle 'deezer')) { $script:service = 'deezer' }
+    }
+    function RetenirService($application) {
+        $trouve = ''
+        if ("$application" -match 'spotify') { $trouve = 'spotify' }
+        elseif ("$application" -match 'deezer') { $trouve = 'deezer' }
+        else { return }
+        if ($trouve -eq $script:service) { return }
+        $script:service = $trouve
+        [System.IO.File]::WriteAllText($FichierService, $trouve)
     }
 
-    function ChargerListes {
-        $date = $null
-        if (Test-Path -LiteralPath $FichierListes) { $date = [System.IO.File]::GetLastWriteTimeUtc($FichierListes) }
-        if ($date -eq $script:dateListes) { return }
-        $script:dateListes = $date
-        $script:Listes = @()
-        if ($null -eq $date) { return }
-        foreach ($ligne in [System.IO.File]::ReadAllLines($FichierListes)) {
-            $coupe = $ligne.LastIndexOf('|')
-            if ($coupe -lt 1 -or $ligne.StartsWith('#')) { continue }
-            $lien = LireLien $ligne.Substring($coupe + 1).Trim()
-            if ($null -eq $lien) { continue }
-            $lien.Nom = $ligne.Substring(0, $coupe).Trim()
-            $script:Listes += $lien
-            if ($script:Listes.Count -ge 6) { break }
+    function OuvrirMusique {
+        $adresse = 'https://open.spotify.com'
+        if ($script:service -eq 'deezer') { $adresse = 'https://www.deezer.com' }
+        if (EstInstalle $script:service) {
+            $adresse = 'spotify:'
+            if ($script:service -eq 'deezer') { $adresse = 'deezer://' }
         }
-    }
-
-    function OuvrirListe([int]$numero) {
-        if ($numero -lt 1 -or $numero -gt $script:Listes.Count) { return }
-        $choix = $script:Listes[$numero - 1]
-        $adresse = $choix.Web
-        if (Test-Path "Registry::HKEY_CLASSES_ROOT\$($choix.Service)") { $adresse = $choix.Appli }
-        Write-Host "  - playlist : $($choix.Nom)"
         $script:fenetreJeu = [PopZikEcran]::Devant()
         Start-Process $adresse
-        # On attend que la musique démarre (90 secondes au plus) pour revenir au jeu
+        # On attend que la musique change (90 secondes au plus) pour revenir au jeu
         $script:avant = "$($script:etatMusique)"
         $script:finAttente = [DateTime]::UtcNow.AddSeconds(90)
     }
 
-    function CreerFichierListes {
-        if (Test-Path -LiteralPath $FichierListes) { return }
-        $aide = T '# Une playlist par ligne (6 maximum) :  Nom | lien de partage Spotify ou Deezer' '# One playlist per line (6 at most):  Name | Spotify or Deezer share link'
-        [System.IO.File]::WriteAllText($FichierListes, "$aide`r`n", (New-Object System.Text.UTF8Encoding($true)))
-    }
-
-    function AjouterListe {
-        $lien = "$([System.Windows.Forms.Clipboard]::GetText())".Trim()
-        if ($null -eq (LireLien $lien)) {
-            [void][System.Windows.Forms.MessageBox]::Show((T 'Copie d''abord le lien de partage d''une playlist Spotify ou Deezer, puis recommence.' 'First copy the share link of a Spotify or Deezer playlist, then try again.'), 'PopZik')
-            return
-        }
-        $nom = [Microsoft.VisualBasic.Interaction]::InputBox((T 'Nom à afficher dans le jeu :' 'Name to show in the game:'), 'PopZik', '')
-        $nom = $nom.Replace('|', ' ').Trim().TrimStart('#')
-        if (-not $nom) { return }
-        CreerFichierListes
-        $debut = ''
-        $actuel = [System.IO.File]::ReadAllText($FichierListes)
-        if ($actuel -and -not $actuel.EndsWith("`n")) { $debut = "`r`n" }
-        [System.IO.File]::AppendAllText($FichierListes, "$debut$nom | $lien`r`n", (New-Object System.Text.UTF8Encoding($false)))
-    }
-
-    # Dessine la liste : 320 x 192, 6 lignes de 32 pixels, sur fond transparent
-    function DessinerListes($g) {
+    # Note de musique, 24 x 24 : verte pour Spotify, violette pour Deezer
+    function DessinerNote($g) {
         $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
-        $g.FillRectangle([System.Drawing.Brushes]::Transparent, 192, 64, 320, 192)
+        $g.FillRectangle([System.Drawing.Brushes]::Transparent, 192, 64, 24, 24)
         $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceOver
-        ChargerListes
-        $cadre = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 89, 77, 38))
-        $fondLigne = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 18, 18, 24))
-        $y = 64
-        # Seules les lignes utilisées ont un fond : la fenêtre s'adapte au nombre de playlists
-        for ($i = 0; $i -lt [Math]::Max(1, $script:Listes.Count); $i++) {
-            $g.FillRectangle($cadre, 192, $y, 320, 32)
-            $g.FillRectangle($fondLigne, 194, $y + 1, 316, 30)
-            if ($script:Listes.Count -eq 0) {
-                $zoneVide = New-Object System.Drawing.RectangleF(200, ($y + 6), 304, 22)
-                $g.DrawString((T 'Ajouter : clic droit sur l''icône PopZik' 'To add one, right-click the PopZik icon'), $PoliceArtiste2, $Gris, $zoneVide, $Coupe)
-            } else {
-                $l = $script:Listes[$i]
-                $rond = [System.Drawing.Brushes]::MediumOrchid
-                if ($l.Service -eq 'spotify') { $rond = [System.Drawing.Brushes]::LimeGreen }
-                $g.FillEllipse($rond, 204, $y + 11, 10, 10)
-                $zoneNom = New-Object System.Drawing.RectangleF(222, ($y + 4), 282, 25)
-                $g.DrawString($l.Nom, $PoliceTitre2, [System.Drawing.Brushes]::White, $zoneNom, $Coupe)
-            }
-            $y += 32
-        }
-        $cadre.Dispose(); $fondLigne.Dispose()
+        $couleur = [System.Drawing.Color]::FromArgb(255, 60, 235, 110)
+        if ($script:service -eq 'deezer') { $couleur = [System.Drawing.Color]::FromArgb(255, 200, 120, 255) }
+        $pinceau = New-Object System.Drawing.SolidBrush($couleur)
+        $g.FillEllipse($pinceau, 194, 79, 8, 6)
+        $g.FillEllipse($pinceau, 205, 77, 8, 6)
+        $g.FillRectangle($pinceau, 200, 69, 2, 13)
+        $g.FillRectangle($pinceau, 211, 67, 2, 13)
+        $barre = [System.Drawing.Point[]]@(
+            (New-Object System.Drawing.Point(200, 68)),
+            (New-Object System.Drawing.Point(213, 66)),
+            (New-Object System.Drawing.Point(213, 71)),
+            (New-Object System.Drawing.Point(200, 73)))
+        $g.FillPolygon($pinceau, $barre)
+        $pinceau.Dispose()
     }
 
     # Dessine la pochette dans un carré, en coupant ce qui dépasse
@@ -354,7 +304,26 @@ public static class PopZikEcran {
         $g.DrawString($artiste, $PoliceArtiste2, $clair, $zoneArtiste, $Centre)
     }
 
-    function Dessiner($titre, $artiste, $pochette, $lecture) {
+    # Flèches croisées en vert : aléatoire. Flèches droites : dans l'ordre.
+    # Très pâles : le lecteur ne permet pas de changer.
+    function DessinerOrdre($g, $ordre) {
+        $couleur = [System.Drawing.Color]::White
+        if ($ordre -eq 'aleatoire') { $couleur = [System.Drawing.Color]::FromArgb(255, 60, 235, 110) }
+        elseif ($ordre -eq 'absent') { $couleur = [System.Drawing.Color]::FromArgb(70, 255, 255, 255) }
+        $stylo = New-Object System.Drawing.Pen($couleur, 2)
+        $chemins = @(@(490, 7, 508, 7), @(490, 17, 508, 17))
+        if ($ordre -eq 'aleatoire') { $chemins = @(@(490, 7, 494, 7, 502, 17, 508, 17), @(490, 17, 494, 17, 502, 7, 508, 7)) }
+        $chemins += , @(505, 3, 509, 7, 505, 11)
+        $chemins += , @(505, 13, 509, 17, 505, 21)
+        foreach ($c in $chemins) {
+            $points = New-Object 'System.Drawing.Point[]' ($c.Count / 2)
+            for ($i = 0; $i -lt $points.Length; $i++) { $points[$i] = New-Object System.Drawing.Point($c[2 * $i], $c[2 * $i + 1]) }
+            $g.DrawLines($stylo, $points)
+        }
+        $stylo.Dispose()
+    }
+
+    function Dessiner($titre, $artiste, $pochette, $lecture, $ordre) {
         $bmp = New-Object System.Drawing.Bitmap(512, 256, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         try {
@@ -368,7 +337,6 @@ public static class PopZikEcran {
             $g.DrawString($titre, $PoliceTitre, [System.Drawing.Brushes]::White, $zoneTitre, $Coupe)
             $g.DrawString($artiste, $PoliceArtiste, $Gris, $zoneArtiste, $Coupe)
             DessinerCarre $g $titre $artiste $pochette
-            DessinerListes $g
             # À droite, sur fond transparent : l'icône du bouton lecture/pause.
             # Elle montre ce que fera le clic : pause si ça joue, lecture sinon.
             $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
@@ -376,15 +344,17 @@ public static class PopZikEcran {
             $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceOver
             $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
             if ($lecture) {
-                $g.FillRectangle([System.Drawing.Brushes]::White, 466, 14, 10, 36)
-                $g.FillRectangle([System.Drawing.Brushes]::White, 484, 14, 10, 36)
+                $g.FillRectangle([System.Drawing.Brushes]::White, 454, 4, 10, 36)
+                $g.FillRectangle([System.Drawing.Brushes]::White, 472, 4, 10, 36)
             } else {
                 $points = [System.Drawing.Point[]]@(
-                    (New-Object System.Drawing.Point(465, 13)),
-                    (New-Object System.Drawing.Point(465, 51)),
-                    (New-Object System.Drawing.Point(498, 32)))
+                    (New-Object System.Drawing.Point(453, 3)),
+                    (New-Object System.Drawing.Point(453, 41)),
+                    (New-Object System.Drawing.Point(486, 22)))
                 $g.FillPolygon([System.Drawing.Brushes]::White, $points)
             }
+            DessinerOrdre $g $ordre
+            DessinerNote $g
             $g.Flush()
             return , (ConvertirTga $bmp)
         } finally { $g.Dispose(); $bmp.Dispose() }
@@ -488,13 +458,6 @@ public static class PopZikEcran {
     })
     [void]$menu.Items.Add($auto)
 
-    $ajout = $menu.Items.Add((T 'Ajouter la playlist copiée' 'Add the copied playlist'))
-    $ajout.add_Click({ try { AjouterListe } catch { Noter $_ } })
-    $modifier = $menu.Items.Add((T 'Modifier mes playlists' 'Edit my playlists'))
-    $modifier.add_Click({
-        try { CreerFichierListes; Start-Process notepad.exe -ArgumentList ('"' + $FichierListes + '"') } catch { Noter $_ }
-    })
-
     $quitter = $menu.Items.Add((T 'Quitter PopZik' 'Quit PopZik'))
     $quitter.add_Click({ [System.Windows.Forms.Application]::Exit() })
     $icone.ContextMenuStrip = $menu
@@ -521,6 +484,7 @@ public static class PopZikEcran {
     $script:relancer = $false
     $script:finAttente = $null
     $script:etatMusique = ''
+    $script:infoLecteur = ''; $script:reponseOrdre = '-'
 
     $minuteur = New-Object System.Windows.Forms.Timer
     $minuteur.Interval = 250
@@ -543,18 +507,32 @@ public static class PopZikEcran {
                     1 { [void](Attendre ($session.TrySkipPreviousAsync()) ([bool])) }
                     2 { [void](Attendre ($session.TryTogglePlayPauseAsync()) ([bool])) }
                     3 { [void](Attendre ($session.TrySkipNextAsync()) ([bool])) }
+                    4 {
+                        $actif = $session.GetPlaybackInfo().IsShuffleActive -eq $true
+                        $script:reponseOrdre = Attendre ($session.TryChangeShuffleActiveAsync(-not $actif)) ([bool])
+                    }
                 }
             }
 
             $titre = T 'Aucune musique' 'No music'; $artiste = T 'Lance ta musique' 'Start your music player'
-            $lecture = $false; $props = $null
+            $lecture = $false; $props = $null; $ordre = 'absent'
             if ($null -ne $session) {
                 $props = Attendre ($session.TryGetMediaPropertiesAsync()) $TProps
                 if ($props.Title) { $titre = $props.Title; $artiste = "$($props.Artist)" }
-                $lecture = "$($session.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'
+                RetenirService $session.SourceAppUserModelId
+                $infos = $session.GetPlaybackInfo()
+                $lecture = "$($infos.PlaybackStatus)" -eq 'Playing'
+                if ($infos.IsShuffleActive -eq $true) { $ordre = 'aleatoire' }
+                elseif ($infos.Controls.IsShuffleEnabled) { $ordre = 'suite' }
+                # Pour comprendre un problème : ce que le lecteur permet
+                $ceLecteur = "$($session.SourceAppUserModelId) ; aleatoire possible : $($infos.Controls.IsShuffleEnabled) ; actif : $($infos.IsShuffleActive) ; reponse au clic : $($script:reponseOrdre)"
+                if ($ceLecteur -ne $script:infoLecteur) {
+                    $script:infoLecteur = $ceLecteur
+                    [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'lecteur.txt'), $ceLecteur)
+                }
             }
 
-            # Une playlist vient d'être ouverte : dès que la musique part, retour au jeu
+            # L'appli vient d'être ouverte : dès que la musique change, retour au jeu
             $script:etatMusique = "$lecture|$titre|$artiste"
             if ($null -ne $script:finAttente) {
                 if ([DateTime]::UtcNow -gt $script:finAttente) { $script:finAttente = $null }
@@ -568,8 +546,7 @@ public static class PopZikEcran {
             # On redessine quand quelque chose change, puis trois fois peu après :
             # la nouvelle pochette arrive souvent un peu en retard sur le titre.
             $secondes = ([DateTime]::UtcNow - $epoque).TotalSeconds
-            $dateFichier = [System.IO.File]::GetLastWriteTimeUtc($FichierListes).Ticks
-            $cle = "$titre|$artiste|$lecture|$dateFichier"
+            $cle = "$titre|$artiste|$lecture|$ordre|$($script:service)"
             $redessiner = $false
             if ($cle -ne $script:derniereCle) {
                 $redessiner = $true
@@ -581,7 +558,7 @@ public static class PopZikEcran {
             if ($redessiner) {
                 $pochette = $null
                 if ($props) { $pochette = LirePochette $props }
-                $octets = Dessiner $titre $artiste $pochette $lecture
+                $octets = Dessiner $titre $artiste $pochette $lecture $ordre
                 if ($pochette) { $pochette.Dispose() }
                 EcrireSource $octets
                 $script:derniereCle = $cle
@@ -605,9 +582,9 @@ public static class PopZikEcran {
     $oeil.add_Tick({
         try {
             $clic = [PopZikEcran]::LireClic()
-            if ($clic -gt 100) { OuvrirListe ($clic - 100) }
+            if ($clic -eq 5) { OuvrirMusique }
             elseif ($clic -gt 0) {
-                Write-Host "  - bouton : $(@('', 'précédent', 'pause', 'suivant')[$clic])"
+                Write-Host "  - bouton : $(@('', 'précédent', 'pause', 'suivant', 'aléatoire')[$clic])"
                 $touches.Appuis.Enqueue($clic)
             }
         } catch { Noter $_ }
