@@ -265,21 +265,27 @@ public static class PopZikEcran {
         $g.FillRectangle([System.Drawing.Brushes]::Transparent, 192, 64, 320, 192)
         $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceOver
         ChargerListes
-        if ($script:Listes.Count -eq 0) {
-            $zoneVide = New-Object System.Drawing.RectangleF(200, 120, 304, 80)
-            $vide = T "Aucune playlist.`nClic droit sur l'icône PopZik (près de l'horloge) pour en ajouter." "No playlist yet.`nRight-click the PopZik icon near the clock to add one."
-            $g.DrawString($vide, $PoliceArtiste2, $Gris, $zoneVide)
-            return
-        }
+        $cadre = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 89, 77, 38))
+        $fondLigne = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 18, 18, 24))
         $y = 64
-        foreach ($l in $script:Listes) {
-            $rond = [System.Drawing.Brushes]::MediumOrchid
-            if ($l.Service -eq 'spotify') { $rond = [System.Drawing.Brushes]::LimeGreen }
-            $g.FillEllipse($rond, 204, $y + 11, 10, 10)
-            $zoneNom = New-Object System.Drawing.RectangleF(222, ($y + 4), 282, 25)
-            $g.DrawString($l.Nom, $PoliceTitre2, [System.Drawing.Brushes]::White, $zoneNom, $Coupe)
+        # Seules les lignes utilisées ont un fond : la fenêtre s'adapte au nombre de playlists
+        for ($i = 0; $i -lt [Math]::Max(1, $script:Listes.Count); $i++) {
+            $g.FillRectangle($cadre, 192, $y, 320, 32)
+            $g.FillRectangle($fondLigne, 194, $y + 1, 316, 30)
+            if ($script:Listes.Count -eq 0) {
+                $zoneVide = New-Object System.Drawing.RectangleF(200, ($y + 6), 304, 22)
+                $g.DrawString((T 'Ajouter : clic droit sur l''icône PopZik' 'To add one, right-click the PopZik icon'), $PoliceArtiste2, $Gris, $zoneVide, $Coupe)
+            } else {
+                $l = $script:Listes[$i]
+                $rond = [System.Drawing.Brushes]::MediumOrchid
+                if ($l.Service -eq 'spotify') { $rond = [System.Drawing.Brushes]::LimeGreen }
+                $g.FillEllipse($rond, 204, $y + 11, 10, 10)
+                $zoneNom = New-Object System.Drawing.RectangleF(222, ($y + 4), 282, 25)
+                $g.DrawString($l.Nom, $PoliceTitre2, [System.Drawing.Brushes]::White, $zoneNom, $Coupe)
+            }
             $y += 32
         }
+        $cadre.Dispose(); $fondLigne.Dispose()
     }
 
     # Dessine la pochette dans un carré, en coupant ce qui dépasse
